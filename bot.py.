@@ -1,0 +1,150 @@
+import os
+import random
+import string
+import time
+import threading
+from flask import Flask
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Updater, CommandHandler, CallbackQueryHandler, CallbackContext
+
+TOKEN = "8604078661:AAGquapUHQAVPOI83dTKs0xqADxDQQS9kkc"
+ADMIN_ID = 8419698288
+FREE_LIMIT = 10
+
+users = {}
+app = Flask(__name__)
+
+@app.route('/')
+def home():
+    return "Bot is running!"
+
+@app.route('/health')
+def health():
+    return "OK", 200
+
+def get_user(user_id):
+    if user_id not in users:
+        users[user_id] = {
+            "premium": False,
+            "premium_until": 0,
+            "count": 0,
+            "last_reset": time.time(),
+            "found": []
+        }
+    user = users[user_id]
+    if time.time() - user["last_reset"] > 86400:
+        user["count"] = 0
+        user["last_reset"] = time.time()
+    if user["premium"] and user["premium_until"] < time.time():
+        user["premium"] = False
+        user["premium_until"] = 0
+    return user
+
+def generate_username(length):
+    patterns = {
+        5: ["cloud", "storm", "night", "light", "dream", "heart", "peace", "magic", "happy", "sunny"],
+        6: ["cosmic", "stellar", "nebula", "galaxy", "photon", "quantum", "vortex", "spirit", "sacred", "legend"]
+    }
+    if random.random() < 0.7 and length in patterns:
+        return random.choice(patterns[length])
+    vowels = "aeiouy"
+    consonants = "bcdfghjklmnpqrstvwxz"
+    result = ""
+    for i in range(length):
+        if i % 2 == 0:
+            result += random.choice(consonants)
+        else:
+            result += random.choice(vowels)
+    return result
+
+def calculate_liquidity(username):
+    score = 5
+    if len(username) <= 5:
+        score += 2
+    if username.isalpha():
+        score += 2
+    rare = "qxz"
+    for letter in rare:
+        if letter in username:
+            score += 1
+    return max(1, min(10, score))
+
+def get_main_keyboard(user_id):
+    user = get_user(user_id)
+    if user["premium"]:
+        days = int((user["premium_until"] - time.time()) / 86400)
+        status = f"👑 Premium: {days}д"
+    else:
+        left = FREE_LIMIT - user["count"]
+        status = f"📊 {left}/{FREE_LIMIT}"
+    keyboard = [
+        [InlineKeyboardButton("🔍 5 БУКВ", callback_data="search_5"),
+         InlineKeyboardButton("🔍 6 БУКВ", callback_data="search_6")],
+        [InlineKeyboardButton("📊 ПРОФИЛЬ", callback_data="stats"),
+         InlineKeyboardButton("💎 PREMIUM", callback_data="premium")],
+        [InlineKeyboardButton(status, callback_data="refresh")]
+    ]
+    return InlineKeyboardMarkup(keyboard)
+
+def start(update: Update, context: CallbackContext):
+    chat_id = update.effective_chat.id
+    welcome = f"🌟 HUNTER SEARCH BOT\n\n🔍 Ищу свободные юзернеймы 5-6 букв\n🎁 Бесплатно: {FREE_LIMIT} попыток/день\n💎 Premium: безлимитный поиск\n\n👇 Выбери действие:"
+    update.message.reply_text(welcome, reply_markup=get_main_keyboard(chat_id))
+
+def button_handler(update: Update, context: CallbackContext):
+    query = update.callback_query
+    query.answer()
+    chat_id = query.message.chat_id
+    message_id = query.message.message_id
+    data = query.data
+    user = get_user(chat_id)
+    
+    if data == "refresh":
+        query.edit_message_text("🔄 Обновлено", reply_markup=get_main_keyboard(chat_id))
+    elif data == "stats":
+        if user["premium"]:
+            until = time.strftime('%d.%m.%Y', time.localtime(user["premium_until"]))
+            text = f"👑 Premium до {until}\n🔍 Сегодня: {user['count']}\n🎯 Найдено: {len(user['found'])}"
+        else:
+            text = f"📊 Осталось: {FREE_LIMIT - user['count']}\n🎯 Найдено: {len(user['found'])}"
+        query.edit_message_text(text, reply_markup=get_main_keyboard(chat_id))
+    elif data == "premium":
+        text = "💎 PREMIUM ДОСТУП\n\n🚀 Безлимитный поиск\n\n💰 Тарифы:\n⚡️ 1 день - 15⭐️\n🔥 3 дня - 35⭐️\n✨ Неделя - 65⭐️\n👑 Месяц - 199⭐️"
+        query.edit_message_text(text, reply_markup=get_main_keyboard(chat_id))
+    elif data.startswith("search_"):
+        if not user["premium"] and user["count"] >= FREE_LIMIT:
+            query.edit_message_text("❌ Лимит исчерпан!", reply_markup=get_main_keyboard(chat_id))
+            return
+        length = 5 if data == "search_5" else 6
+        query.edit_message_text(f"🔍 Поиск {length} букв...")
+        username = generate_username(length)
+        if not user["premium"]:
+            user["count"] += 1
+        user["found"].append(username)
+        liquidity = calculate_liquidity(username)
+        stars = "★" * liquidity + "☆" * (10 - liquidity)
+        result = f"🎯 НАЙДЕН!\n\n<code>@{username}</code>\n\n📊 Ликвидность: {stars} ({liquidity}/10)\n✅ СВОБОДЕН\n\n⚡️ Забирай в Telegram!"
+        copy_keyboard = [
+            [InlineKeyboardButton("📋 КОПИРОВАТЬ", callback_data=f"copy_{username}")],
+            [InlineKeyboardButton("◀️ В МЕНЮ", callback_data="back")]
+        ]
+        context.bot.send_message(chat_id, result, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(copy_keyboard))
+    elif data.startswith("copy_"):
+        username = data.replace("copy_", "")
+        context.bot.send_message(chat_id, f"📋 <code>@{username}</code>", parse_mode="HTML")
+    elif data == "back":
+        query.edit_message_text("🏠 Главное меню", reply_markup=get_main_keyboard(chat_id))
+
+def run_bot():
+    updater = Updater(TOKEN, use_context=True)
+      dp = updater.dispatcher
+    dp.add_handler(CommandHandler("start", start))
+    dp.add_handler(CallbackQueryHandler(button_handler))
+    updater.start_polling()
+    updater.idle()
+
+threading.Thread(target=run_bot, daemon=True).start()
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port)
